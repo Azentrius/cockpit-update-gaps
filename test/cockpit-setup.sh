@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Prepares a throw-away machine for test/cockpit-session.py (CI, test workflow, job cockpit;
-# never a machine you use):
+# Prepares a throw-away machine for test/cockpit-session.py (CI, test workflow: job cockpit on the
+# Ubuntu runner, job e2e-vm in Debian 13 and Ubuntu 26.04 VMs; never a machine you use):
 #   - two Cockpit users with the passwords given: ADMIN_USER in the sudo group, PLAIN_USER not,
 #   - needrestart installed, a held package and the reboot flag, so the page has findings.
 # Prints HELD (the held package) for the session test (KEY=value, for $GITHUB_ENV); all other

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """The add-on in a real Cockpit session, on a throw-away machine with systemd
-(CI, test workflow, job cockpit; never a machine you use). Playwright drives
-Chromium through Cockpit's own login and shell:
+(CI, test workflow: job cockpit on the Ubuntu runner, job e2e-vm in Debian 13
+and Ubuntu 26.04 VMs; never a machine you use). Playwright drives Chromium
+through Cockpit's own login and shell:
 
   0. Cockpit before the add-on is installed: the errors the browser shows for
      Cockpit itself (on Ubuntu e.g. its */po.js), as the baseline;
@@ -19,8 +20,9 @@ Chromium through Cockpit's own login and shell:
      files or frame, and no error of another kind than the baseline's.
 
 Environment: ADMIN_USER, ADMIN_PW (sudo group), PLAIN_USER, PLAIN_PW, NEW_DEB,
-NEW_VERSION, HELD (test/cockpit-setup.sh). Writes screenshots, report.json and
-report.md to the folder given; exit 1 if a step failed.
+NEW_VERSION, HELD (test/cockpit-setup.sh); PLAYWRIGHT_WS, if set, the Playwright
+server whose browser to use (in a VM the browser stays on the CI runner). Writes
+screenshots, report.json and report.md to the folder given; exit 1 if a step failed.
 """
 import json
 import os
@@ -201,7 +203,9 @@ def run_dialog(page, frame, opener, seconds):
 
 def main():
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        # In a VM the browser runs on the CI runner (python -m playwright run-server), the test here.
+        ws = E.get("PLAYWRIGHT_WS")
+        browser = p.chromium.connect(ws) if ws else p.chromium.launch()
         environment(browser)
 
         # 0. Cockpit on its own: the baseline of errors that are not the add-on's.
@@ -254,7 +258,7 @@ def main():
                   if c.get("state") in ("error", "timeout")]
         note("every check ran (no error, no time-out) in the real service", not broken, "; ".join(broken)[:400])
         hw = {k: checks.get(k) or {} for k in ("cpu", "firmware", "snaps")}
-        note("CPU, firmware and snaps in the real service: the runner is a VM; fwupd and snapd as the runner has them",
+        note("CPU, firmware and snaps in the real service: the machine is a VM; fwupd and snapd as it has them",
              hw["cpu"].get("machine") == "vm" and hw["cpu"].get("state") in ("found", "none")
              and hw["firmware"].get("state") in ("found", "none", "skipped") and hw["snaps"].get("state") in ("found", "none"),
              "; ".join(f"{k} {c.get('state')} {c.get('machine') or c.get('reason') or ''} "
@@ -316,8 +320,14 @@ def main():
              f"{title} -> {text}; timer {radar_timer}; {mode}; {unit.replace(chr(10), ', ')}; log {log.strip()[-160:]}")
         after = poll(page, lambda: (state() or {}).get("generated") != before and state(), 120) or {}
         stage2 = {c["check"]: c for c in after.get("checks", []) if c["check"] in ("cve", "upstream", "newer")}
-        good = all(c.get("state") in ("found", "none", "partial") for c in stage2.values()) and len(stage2) == 3
-        note("the scan reads the network data: cve, upstream, newer checked",
+        # cve and newer read Canonical's and Launchpad's data: on Debian they do not apply, and say so.
+        ubuntu = root("sh", "-c", '. /etc/os-release && echo "$ID"') == "ubuntu"
+        here = {"cve", "upstream", "newer"} if ubuntu else {"upstream"}
+        good = len(stage2) == 3 and all(
+            c.get("state") in ("found", "none", "partial") if k in here
+            else (c.get("state"), c.get("reason")) == ("skipped", "not-applicable") for k, c in stage2.items())
+        note("the scan reads the network data: " + ("cve, upstream, newer checked" if ubuntu
+                                                    else "upstream checked; cve and newer, for Ubuntu only, left out"),
              good, "; ".join(f"{k} {c.get('state')} {c.get('reason') or ''} {(c.get('radar') or {}).get('service')}"
                              for k, c in stage2.items()))
         poll(page, lambda: frame.locator("#ug-radar-off").count() == 1, 60)

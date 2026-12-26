@@ -269,6 +269,134 @@ jobs:
           name: cockpit-session
           path: cockpit-session/
 
+  # The same session on Debian 13 and Ubuntu 26.04, each in a VM (tools/vm.sh: the distribution's
+  # pinned cloud image under KVM on this runner), with the distribution's own Cockpit. The set-up and
+  # the test run in the machine as root. The browser stays on this runner behind a Playwright server
+  # bound to 127.0.0.1, which an SSH tunnel brings into the machine (the server takes no other Host
+  # header); the machine's port 9090 is forwarded here. On Debian the page leaves out what it checks
+  # with Ubuntu's data only (cve, newer), and the test expects that.
+  e2e-vm:
+    name: e2e (${{ matrix.os }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [debian-13, ubuntu-26.04]
+    env:
+      VM_PORTS: "9090"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: The package of this build, QEMU and cloud-init's seed tool
+        run: |
+          sudo sh tools/apt-update.sh
+          sudo apt-get install -y -qq --no-install-recommends rpm qemu-system-x86 qemu-utils cloud-image-utils > /dev/null
+          make packages
+      - name: Playwright (pinned in test/requirements.txt)
+        run: pip install -q -r test/requirements.txt
+      # Only the browser, two tries of four minutes (see the job test).
+      - name: Browser (Chromium from Playwright's CDN, two tries)
+        timeout-minutes: 10
+        run: |
+          for try in 1 2; do
+            timeout --kill-after=10s 4m python -m playwright install chromium > /dev/null && exit 0
+            echo "::warning::playwright install failed or hung (try $try)"
+          done
+          exit 1
+      - name: KVM for the runner's user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Which cloud image
+        id: image
+        env:
+          OS: ${{ matrix.os }}
+        run: echo "name=$(sh tools/vm.sh image "$OS")" >> "$GITHUB_OUTPUT"
+      - name: The cloud image (kept between runs by its pinned name; tools/vm.sh checks its checksum)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/azentrius-vm
+          key: vm-${{ steps.image.outputs.name }}
+      - name: Boot ${{ matrix.os }} (tools/vm.sh)
+        env:
+          OS: ${{ matrix.os }}
+        run: sh tools/vm.sh start "$OS"
+      # The script goes in on standard input, so apt-get reads /dev/null: a package's own script could
+      # read the rest of it.
+      - name: Cockpit, the package, the test and Playwright for it in the machine
+        run: |
+          sh tools/vm.sh copy /root/ug dist/*.deb test/cockpit-setup.sh test/cockpit-session.py tools/apt-update.sh
+          sh tools/vm.sh root env PLAYWRIGHT="$(grep '^playwright==' test/requirements.txt)" sh -es << 'EOF'
+          export DEBIAN_FRONTEND=noninteractive
+          sh /root/ug/apt-update.sh < /dev/null
+          # libatomic1: for the Node that Playwright brings, not in every cloud image.
+          apt-get install -y -qq --no-install-recommends cockpit-ws cockpit-system cockpit-bridge \
+              libatomic1 python3-venv < /dev/null > /dev/null
+          dpkg-query -W cockpit-ws cockpit-system cockpit-bridge
+          systemctl start cockpit.socket
+          python3 -m venv /root/ug/venv
+          /root/ug/venv/bin/pip install -q "$PLAYWRIGHT"
+          EOF
+      # The passwords are made here and masked; the KEY=value lines for the test go into the machine
+      # on standard input, readable by root only.
+      - name: Two users, a held package, the reboot flag in the machine; the Playwright server here
+        run: |
+          admin_pw=$(openssl rand -hex 16)
+          plain_pw=$(openssl rand -hex 16)
+          echo "::add-mask::$admin_pw"
+          echo "::add-mask::$plain_pw"
+          {
+            printf 'ADMIN_USER=ugadmin\nADMIN_PW=%s\nPLAIN_USER=ugplain\nPLAIN_PW=%s\n' "$admin_pw" "$plain_pw"
+            printf 'NEW_VERSION=%s\nNEW_DEB=/root/ug/%s\n' "$(sh tools/check-version.sh)" "$(basename dist/*.deb)"
+            sh tools/vm.sh root env ADMIN_USER=ugadmin ADMIN_PW="$admin_pw" PLAIN_USER=ugplain PLAIN_PW="$plain_pw" \
+              sh /root/ug/cockpit-setup.sh
+          } > "$RUNNER_TEMP/session.env"
+          sh tools/vm.sh root sh -c "'umask 077 && cat > /root/ug/session.env'" < "$RUNNER_TEMP/session.env"
+          rm "$RUNNER_TEMP/session.env"
+          for user_pw in "ugadmin:$admin_pw" "ugplain:$plain_pw"; do
+            code=$(curl -sk -u "$user_pw" -o /dev/null -w '%{http_code}' https://localhost:9090/cockpit/login)
+            echo "login ${user_pw%%:*}: HTTP $code"
+            if [ "$code" != 200 ]; then
+              sh tools/vm.sh root journalctl --no-pager -n 60 | grep -iE "cockpit|pam|auth" || true
+              exit 1
+            fi
+          done
+          nohup python -m playwright run-server --port 3333 --host 127.0.0.1 > "$RUNNER_TEMP/playwright-server.log" 2>&1 &
+          up=0
+          for _ in $(seq 1 50); do
+            if (exec 3<>/dev/tcp/127.0.0.1/3333) 2> /dev/null; then up=1; break; fi
+            sleep 0.2
+          done
+          if [ "$up" != 1 ]; then cat "$RUNNER_TEMP/playwright-server.log"; exit 1; fi
+          sh tools/vm.sh back 3333
+      - name: The add-on in Cockpit in the machine (test/cockpit-session.py as root, the browser here)
+        run: |
+          sh tools/vm.sh root sh -c "'cd /root/ug && set -a && . ./session.env && set +a && PLAYWRIGHT_WS=ws://127.0.0.1:3333/ venv/bin/python cockpit-session.py session'"
+      - name: Report and logs
+        if: always()
+        run: |
+          mkdir -p e2e-vm
+          sh tools/vm.sh fetch e2e-vm /root/ug/session || true
+          sh tools/vm.sh fetch e2e-vm /var/lib/update-gaps/scan.json || true
+          sh tools/vm.sh logs e2e-vm || true
+          cp "$RUNNER_TEMP/playwright-server.log" e2e-vm/ 2> /dev/null || true
+          report=e2e-vm/root/ug/session/report.md
+          [ ! -f "$report" ] || cat "$report" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep screenshots, report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-${{ matrix.os }}
+          path: e2e-vm/
+
   # Secrets in the files and in the whole history (gitleaks, pinned with its checksum). The
   # findings are redacted in the log; GitHub's own secret scanning with push protection runs
   # as well (repository settings).

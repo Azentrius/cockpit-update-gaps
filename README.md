@@ -234,11 +234,12 @@ system by itself.
 | | Systems | What is checked |
 |---|---|---|
 | **Tested** | Ubuntu 24.04 (GitHub runner) with Ubuntu's own Cockpit and systemd | the page in a real Cockpit session in Chromium (job `cockpit`): installed with apt, found in the menu, the first check by itself through the hardened service (no network), a held package and the reboot flag on the page, “Refresh”, the regular check set up from the page and switched off, the network data set up from the page with a real fetch as the unprivileged radar, a finding acknowledged and taken back, the status as a user without sudo, a user without administrative access, the links of the status, no JavaScript or resource errors; versions, steps and screenshots in the job summary and the artifact `cockpit-session` |
+| **Tested** | Debian 13 with its Cockpit 337 and Ubuntu 26.04 with its Cockpit 360, in VMs | the same session with the `.deb` (job `e2e-vm`, `tools/vm.sh`), the browser on the runner; on Debian without the two checks that read Ubuntu's data (`cve` and `newer`), which the page leaves out there |
 | **Tested** | Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04, in throw-away containers | the helpers as root and as a user (job `scenarios`): a held package, a package without a source, a source without lists, a package dpkg left half configured, files outside apt, a hidden folder, the reboot flag, a Package-Blacklist, never apt-get from `/usr/local` |
 | **Tested** | Python 3.8 and 3.12 | the helper tests (job `python-min` and `make check`); 3.8 is the oldest supported |
 | **Recorded** | three real Ubuntu servers (24.04 and 26.04) | the checks against their outputs, recorded read only and made anonymous (`test/fixtures/`), and variants for what they do not have (Debian, no root, missing tools, time limits, phased updates, upkeep gone wrong) |
 | **Package installs** | Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04 (`.deb`); Fedora 43, Rocky Linux 9 and 10 (`.rpm` from `make packages`) | the package installs with the distribution's own dependencies, the helpers answer, the package removes cleanly (job `install`, Debian 13 also in job `test`). No Cockpit or systemd runs there. |
-| **Expected, untested** | Debian 12 and 13, Ubuntu 22.04 and newer, with Cockpit 264 or newer | the page in a real Cockpit there |
+| **Expected, untested** | Debian 12, Ubuntu 22.04 and other newer versions of both, with Cockpit 264 or newer | the page in a real Cockpit there |
 | **Refused** | Ubuntu 20.04 (Cockpit 215), Rocky Linux 8 (`python3` is 3.6) | checked in CI: the package manager refuses the package for the dependency that is too old |
 | **Not checked yet** | Fedora, RHEL, openSUSE | the package installs, but the page checks nothing there; releases and the package repository have no `.rpm` |
 
@@ -334,7 +335,8 @@ those servers do not have: Debian, no root, missing tools, time limits, phased u
 wrong. Besides the job `test`, CI runs the helper tests on Python 3.8
 (job `python-min`), sets up the same situations on Debian and Ubuntu in throw-away containers
 (`scenarios`, `test/scenarios.sh`), installs and removes the packages on more distributions
-(`install`) and uses the page in a real Cockpit session (`cockpit`); all of it:
+(`install`) and uses the page in a real Cockpit session on Ubuntu 24.04 (`cockpit`) and in VMs of
+Debian 13 and Ubuntu 26.04 (`e2e-vm`); all of it:
 [Supported systems](#supported-systems). More in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Releasing

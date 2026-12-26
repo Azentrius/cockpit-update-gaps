@@ -49,6 +49,13 @@ users, holds a package and sets the reboot flag, so it runs only there, never on
 Its summary lists the versions and every step; the artifact `cockpit-session` has screenshots. A
 change to what the page does in Cockpit gets a step there.
 
+The job `e2e-vm` runs the same session in VMs of Debian 13 and Ubuntu 26.04 with the distribution's
+own Cockpit (`tools/vm.sh`, CI only: it needs KVM; the same file in every Azentrius add-on that has
+it, do not edit it here alone). The test runs in the machine, the browser stays on the runner
+(`PLAYWRIGHT_WS`). Its artifacts `e2e-debian-13` and `e2e-ubuntu-26.04` have the screenshots, the
+report, the state file and the journal. It is not a required check yet; the release waits for it like
+for every job.
+
 ## How the add-on is built
 
 - **Read only.** The helpers never run `apt update`, install, remove or restart anything. They write
